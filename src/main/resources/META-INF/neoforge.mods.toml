@@ -2,9 +2,9 @@ license = "MIT"
 
 [[mods]]
 modId = "colorgui"
-version = "1.0.0"
+version = "1.1.0"
 displayName = "Color GUI"
-description = '''Shows per-color shulker box, chest and dispenser screens from resource packs made for OptiFine or OptiGUI.'''
+description = '''Shows per-color shulker box, chest, dispenser and villager screens from resource packs made for OptiFine or OptiGUI.'''
 
 [[dependencies.colorgui]]
 modId = "neoforge"

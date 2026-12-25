@@ -14,13 +14,17 @@ import java.util.function.Predicate;
 
 /** Reads the container rules of a resource pack. Has no Minecraft code, so it can be tested alone. */
 final class GuiRules {
-    /** What the player opened. {@code block} is the block id, {@code vanilla} the texture the game would use. */
-    record Target(String block, String vanilla, boolean large, boolean christmas) {
+    /**
+     * What the player opened. {@code block} is the id of the block or entity, {@code vanilla} the texture the game
+     * would use, {@code name} the custom name or an empty string, {@code profession} the job of a villager.
+     */
+    record Target(String block, String vanilla, boolean large, boolean christmas, String name, String profession) {
         String container() {
             if (block.endsWith("shulker_box")) return "shulker_box";
             return switch (block) {
                 case "chest", "trapped_chest", "ender_chest" -> "chest";
                 case "dispenser", "dropper" -> "dispenser";
+                case "villager", "wandering_trader" -> "villager";
                 default -> block;
             };
         }
@@ -35,7 +39,10 @@ final class GuiRules {
 
     private static final String GUI = "minecraft:textures/gui/";
     /** Conditions that this mod cannot check. A rule that uses one is left out, not guessed. */
-    private static final Set<String> UNSUPPORTED = Set.of("name", "biomes", "heights");
+    private static final Set<String> UNSUPPORTED = Set.of("biomes", "heights", "levels");
+    /** Every key that an OptiGUI section may have here. */
+    private static final Set<String> INI_KEYS = Set.of("replacement", "interaction.texture", "load.priority", "name",
+            "chest.large", "villager.professions");
 
     private final List<Rule> rules = new ArrayList<>();
 
@@ -79,6 +86,18 @@ final class GuiRules {
             });
             conditions++;
         }
+        String name = p.getProperty("name");
+        if (name != null) {
+            if (isPattern(name)) return;
+            match = match.and(t -> t.name().equals(name.trim()));
+            conditions++;
+        }
+        String professions = p.getProperty("professions");
+        if (professions != null) {
+            if (professions.contains(":")) return;
+            match = match.and(hasProfession(professions));
+            conditions++;
+        }
         String variants = p.getProperty("variants");
         if (container.equals("dispenser")) {
             List<String> list = Arrays.asList((variants == null ? "dispenser" : variants).trim().split("[\\s,]+"));
@@ -111,7 +130,9 @@ final class GuiRules {
             if (line.isEmpty() || line.startsWith("#") || line.startsWith(";")) continue;
             if (line.startsWith("[") && line.endsWith("]")) {
                 addSection(file, blocks, section, exists);
+                // "#single" and the like only tell apart sections for the same block.
                 blocks = Arrays.stream(line.substring(1, line.length() - 1).split("[\\s,]+"))
+                        .filter(b -> !b.startsWith("#"))
                         .map(b -> b.startsWith("minecraft:") ? b.substring("minecraft:".length()) : b).toList();
                 section = new Properties();
             } else {
@@ -124,13 +145,44 @@ final class GuiRules {
 
     private void addSection(String file, List<String> blocks, Properties p, Predicate<String> exists) {
         String replacement = p.getProperty("replacement");
-        boolean known = Set.of("replacement", "interaction.texture").containsAll(p.keySet());
-        if (blocks.isEmpty() || replacement == null || !known) return;
+        if (blocks.isEmpty() || replacement == null || !INI_KEYS.containsAll(p.keySet())) return;
         String found = resolve(file, replacement, exists);
         if (found == null) return;
+
+        Predicate<Target> match = t -> blocks.contains(t.block());
+        int conditions = 1;
         String texture = p.getProperty("interaction.texture");
-        String only = texture == null ? null : texture.contains(":") ? texture : "minecraft:" + texture;
-        rules.add(new Rule(t -> blocks.contains(t.block()) && (only == null || only.equals(t.vanilla())), 1, found));
+        if (texture != null) {
+            String only = texture.contains(":") ? texture : "minecraft:" + texture;
+            match = match.and(t -> only.equals(t.vanilla()));
+        }
+        String name = p.getProperty("name");
+        if (name != null) {
+            if (isPattern(name)) return;
+            match = match.and(t -> t.name().equals(name));
+            conditions++;
+        }
+        String large = p.getProperty("chest.large");
+        if (large != null) {
+            match = match.and(t -> t.large() == Boolean.parseBoolean(large));
+            conditions++;
+        }
+        String professions = p.getProperty("villager.professions");
+        if (professions != null) {
+            if (professions.contains("@") || professions.contains(":")) return;
+            match = match.and(hasProfession(professions));
+            conditions++;
+        }
+        rules.add(new Rule(match, conditions, found));
+    }
+
+    private static boolean isPattern(String name) {
+        return name.matches("(?i)\\s*i?(pattern|regex|wildcard):.*");
+    }
+
+    private static Predicate<Target> hasProfession(String list) {
+        List<String> wanted = Arrays.asList(list.trim().split("[\\s,]+"));
+        return t -> wanted.contains(t.profession());
     }
 
     /** Turns a path written in a pack into a full texture id. Tries each place where packs keep textures. */

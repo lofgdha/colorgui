@@ -5,19 +5,29 @@ import java.io.Reader;
 import java.time.LocalDate;
 import java.time.Month;
 import java.util.HashMap;
+import java.util.List;
 import java.util.Map;
+import java.util.WeakHashMap;
 import java.util.function.Predicate;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.screens.Screen;
+import net.minecraft.client.gui.screens.inventory.AbstractContainerScreen;
 import net.minecraft.client.gui.screens.inventory.ContainerScreen;
 import net.minecraft.client.gui.screens.inventory.DispenserScreen;
+import net.minecraft.client.gui.screens.inventory.LecternScreen;
+import net.minecraft.client.gui.screens.inventory.MerchantScreen;
 import net.minecraft.client.gui.screens.inventory.ShulkerBoxScreen;
 import net.minecraft.client.renderer.texture.SimpleTexture;
 import net.minecraft.core.registries.BuiltInRegistries;
+import net.minecraft.network.chat.contents.TranslatableContents;
 import net.minecraft.resources.Identifier;
 import net.minecraft.server.packs.resources.Resource;
 import net.minecraft.server.packs.resources.ResourceManager;
 import net.minecraft.server.packs.resources.ResourceManagerReloadListener;
+import net.minecraft.world.entity.Entity;
+import net.minecraft.world.entity.npc.villager.Villager;
+import net.minecraft.world.inventory.Slot;
+import net.minecraft.world.item.ItemStack;
 import net.neoforged.api.distmarker.Dist;
 import net.neoforged.bus.api.EventPriority;
 import net.neoforged.bus.api.IEventBus;
@@ -38,12 +48,19 @@ public final class ColorGui {
     private GuiRules rules = new GuiRules();
     /** Vanilla texture id to the texture that is loaded in its place now. */
     private final Map<String, String> loaded = new HashMap<>();
-    private String clickedBlock = "";
+    /** The texture chosen for each open screen, for when the player comes back to it from another one. */
+    private final Map<Screen, String> chosen = new WeakHashMap<>();
+    /** Id of the block, entity or shulker box item that was clicked last. */
+    private String clicked = "";
+    private String clickedProfession = "";
     private long clickedAt;
 
     public ColorGui(IEventBus modBus) {
         modBus.addListener(this::registerReload);
-        NeoForge.EVENT_BUS.addListener(this::onRightClick);
+        NeoForge.EVENT_BUS.addListener(this::onClickBlock);
+        NeoForge.EVENT_BUS.addListener(this::onClickEntity);
+        NeoForge.EVENT_BUS.addListener(this::onClickItem);
+        NeoForge.EVENT_BUS.addListener(EventPriority.HIGHEST, this::onClickInScreen);
         NeoForge.EVENT_BUS.addListener(EventPriority.LOWEST, this::onScreenOpening);
     }
 
@@ -81,41 +98,107 @@ public final class ColorGui {
         });
     }
 
-    private void onRightClick(PlayerInteractEvent.RightClickBlock event) {
-        // In single player the event also fires for the server's copy of the player.
-        if (event.getEntity() != Minecraft.getInstance().player) {
+    private void remember(String id, String profession) {
+        clicked = id;
+        clickedProfession = profession;
+        clickedAt = System.currentTimeMillis();
+    }
+
+    /** In single player these events also fire for the server's copy of the player. */
+    private static boolean isMe(PlayerInteractEvent event) {
+        return event.getEntity() == Minecraft.getInstance().player;
+    }
+
+    private void onClickBlock(PlayerInteractEvent.RightClickBlock event) {
+        if (isMe(event)) {
+            remember(BuiltInRegistries.BLOCK.getKey(event.getLevel().getBlockState(event.getPos()).getBlock()).getPath(), "");
+        }
+    }
+
+    private void onClickEntity(PlayerInteractEvent.EntityInteract event) {
+        if (!isMe(event)) {
             return;
         }
-        clickedBlock = BuiltInRegistries.BLOCK.getKey(event.getLevel().getBlockState(event.getPos()).getBlock()).getPath();
-        clickedAt = System.currentTimeMillis();
+        Entity target = event.getTarget();
+        String id = BuiltInRegistries.ENTITY_TYPE.getKey(target.getType()).getPath();
+        String profession = target instanceof Villager villager
+                ? BuiltInRegistries.VILLAGER_PROFESSION.getKey(villager.getVillagerData().profession().value()).getPath()
+                : "";
+        // Packs use one name for the boats of all wood types.
+        remember(id.endsWith("_chest_boat") || id.endsWith("_chest_raft") ? "chest_boat" : id, profession);
+    }
+
+    /** For mods that open a shulker box from the hand. */
+    private void onClickItem(PlayerInteractEvent.RightClickItem event) {
+        if (isMe(event)) {
+            rememberShulker(event.getItemStack());
+        }
+    }
+
+    /** For mods that open a shulker box with a click in an inventory. */
+    private void onClickInScreen(ScreenEvent.MouseButtonPressed.Pre event) {
+        rememberHovered(event.getScreen());
+    }
+
+    private void rememberHovered(Screen screen) {
+        if (screen instanceof AbstractContainerScreen<?> container) {
+            Slot slot = container.getHoveredSlot();
+            if (slot != null) rememberShulker(slot.getItem());
+        }
+    }
+
+    private void rememberShulker(ItemStack stack) {
+        String id = BuiltInRegistries.ITEM.getKey(stack.getItem()).getPath();
+        if (id.endsWith("shulker_box")) remember(id, "");
     }
 
     private void onScreenOpening(ScreenEvent.Opening event) {
         Screen screen = event.getNewScreen();
-        String vanilla;
-        boolean large = false;
-        if (screen instanceof ShulkerBoxScreen) {
-            vanilla = "minecraft:textures/gui/container/shulker_box.png";
-        } else if (screen instanceof ContainerScreen chest) {
-            vanilla = "minecraft:textures/gui/container/generic_54.png";
-            large = chest.getMenu().getRowCount() == 6;
-        } else if (screen instanceof DispenserScreen) {
-            vanilla = "minecraft:textures/gui/container/dispenser.png";
-        } else {
+        if (screen == null) {
             return;
         }
-
-        boolean fresh = System.currentTimeMillis() - clickedAt < CLICK_LIFETIME_MS;
-        String block = fresh && belongs(clickedBlock, screen) ? clickedBlock : "";
-        clickedBlock = "";
-        String replacement = rules.find(new GuiRules.Target(block, vanilla, large, isChristmas()));
-        show(vanilla, replacement == null ? vanilla : replacement);
+        String vanilla = vanillaTexture(screen);
+        // Another screen may draw a texture that was replaced for the previous one.
+        for (String id : List.copyOf(loaded.keySet())) {
+            if (!id.equals(vanilla)) show(id, id);
+        }
+        if (vanilla != null) {
+            show(vanilla, chosen.computeIfAbsent(screen, s -> choose(s, vanilla, event.getCurrentScreen())));
+        }
     }
 
-    private static boolean belongs(String block, Screen screen) {
-        if (screen instanceof ShulkerBoxScreen) return block.endsWith("shulker_box");
-        if (screen instanceof DispenserScreen) return block.equals("dispenser") || block.equals("dropper");
-        return block.endsWith("chest") || block.equals("barrel");
+    private static String vanillaTexture(Screen screen) {
+        String name;
+        if (screen instanceof ShulkerBoxScreen) name = "container/shulker_box";
+        else if (screen instanceof ContainerScreen) name = "container/generic_54";
+        else if (screen instanceof DispenserScreen) name = "container/dispenser";
+        else if (screen instanceof MerchantScreen) name = "container/villager";
+        else if (screen instanceof LecternScreen) name = "book";
+        else return null;
+        return "minecraft:textures/gui/" + name + ".png";
+    }
+
+    private String choose(Screen screen, String vanilla, Screen previous) {
+        // A mod may open the shulker box under the cursor with a key, without a click.
+        if (screen instanceof ShulkerBoxScreen && previous != null) rememberHovered(previous);
+
+        boolean fresh = System.currentTimeMillis() - clickedAt < CLICK_LIFETIME_MS;
+        String id = fresh && belongs(clicked, screen) ? clicked : "";
+        String profession = id.isEmpty() ? "" : clickedProfession;
+        clicked = "";
+        boolean large = screen instanceof ContainerScreen chest && chest.getMenu().getRowCount() == 6;
+        // The game's own titles are translatable, a name given on an anvil is plain text.
+        String name = screen.getTitle().getContents() instanceof TranslatableContents ? "" : screen.getTitle().getString();
+        String found = rules.find(new GuiRules.Target(id, vanilla, large, isChristmas(), name, profession));
+        return found == null ? vanilla : found;
+    }
+
+    private static boolean belongs(String id, Screen screen) {
+        if (screen instanceof ShulkerBoxScreen) return id.endsWith("shulker_box");
+        if (screen instanceof DispenserScreen) return id.equals("dispenser") || id.equals("dropper");
+        if (screen instanceof MerchantScreen) return id.equals("villager") || id.equals("wandering_trader");
+        if (screen instanceof LecternScreen) return id.equals("lectern");
+        return id.endsWith("chest") || id.equals("chest_boat") || id.equals("barrel");
     }
 
     /** Loads the wanted image under the vanilla texture id, so the vanilla screen draws it by itself. */

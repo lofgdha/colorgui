@@ -1,0 +1,21 @@
+license = "MIT"
+
+[[mods]]
+modId = "colorgui"
+version = "1.0.0"
+displayName = "Color GUI"
+description = '''Shows per-color shulker box, chest and dispenser screens from resource packs made for OptiFine or OptiGUI.'''
+
+[[dependencies.colorgui]]
+modId = "neoforge"
+type = "required"
+versionRange = "[26.2,)"
+ordering = "NONE"
+side = "CLIENT"
+
+[[dependencies.colorgui]]
+modId = "minecraft"
+type = "required"
+versionRange = "[26.2]"
+ordering = "NONE"
+side = "CLIENT"
